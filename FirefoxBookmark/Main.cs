@@ -255,9 +255,9 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 	private static bool IsDebugEnabled()
 	{
 		var value = Environment.GetEnvironmentVariable("FIREFOXBOOKMARK_DEBUG");
-		return !string.IsNullOrWhiteSpace(value)
-			&& !value.Equals("0", StringComparison.OrdinalIgnoreCase)
-			&& !value.Equals("false", StringComparison.OrdinalIgnoreCase);
+		return string.IsNullOrWhiteSpace(value)
+			|| (!value.Equals("0", StringComparison.OrdinalIgnoreCase)
+				&& !value.Equals("false", StringComparison.OrdinalIgnoreCase));
 	}
 
 	private static void DebugLog(string message)
@@ -269,9 +269,14 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 
 		try
 		{
-			File.AppendAllText(
-				Path.Combine(Path.GetTempPath(), "FirefoxBookmark-debug.log"),
-				$"{DateTimeOffset.Now:O} {message}{Environment.NewLine}");
+			var path = Path.Combine(Path.GetTempPath(), "FirefoxBookmark-debug.log");
+			var file = new FileInfo(path);
+			if (file.Exists && file.Length > 1_000_000)
+			{
+				file.Delete();
+			}
+
+			File.AppendAllText(path, $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}");
 		}
 		catch (Exception)
 		{
@@ -296,9 +301,9 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 		{
 			return (IVirtualDesktopManager)new VirtualDesktopManagerCom();
 		}
-		catch (Exception)
+		catch (Exception ex)
 		{
-			// Log.Warn($"FirefoxBookmark: virtual desktop manager unavailable: {ex.Message}", typeof(Main));
+			DebugLog($"virtual desktop manager unavailable: {ex.Message}");
 			return null;
 		}
 	}
@@ -315,9 +320,9 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 			return virtualDesktopManager.IsWindowOnCurrentVirtualDesktop(window, out int onCurrentDesktop) == 0
 				&& onCurrentDesktop != 0;
 		}
-		catch (Exception)
+		catch (Exception ex)
 		{
-			// Log.Warn($"FirefoxBookmark: IsWindowOnCurrentVirtualDesktop(0x{window:X}) failed: {ex.Message}", typeof(Main));
+			DebugLog($"IsWindowOnCurrentVirtualDesktop({DescribeWindow(window)}) failed: {ex.Message}");
 			return true;
 		}
 	}
@@ -369,73 +374,6 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 		}
 	}
 
-	private static bool IsOnDesktop(IVirtualDesktopManager? virtualDesktopManager, IntPtr window, Guid? targetDesktopId)
-	{
-		if (virtualDesktopManager is null)
-		{
-			return true;
-		}
-
-		if (targetDesktopId is { } target)
-		{
-			try
-			{
-				if (virtualDesktopManager.GetWindowDesktopId(window, out Guid windowDesktopId) == 0
-					&& windowDesktopId != Guid.Empty)
-				{
-					return windowDesktopId == target;
-				}
-			}
-			catch (Exception)
-			{
-				// Fall through to the compatibility check below.
-			}
-		}
-
-		return IsOnCurrentDesktop(virtualDesktopManager, window);
-	}
-
-	private static IntPtr FindWindowOnTargetDesktop(
-		IVirtualDesktopManager? virtualDesktopManager,
-		IEnumerable<IntPtr> windows,
-		Guid? targetDesktopId,
-		HashSet<IntPtr>? preferred)
-	{
-		if (preferred is not null)
-		{
-			foreach (IntPtr window in windows)
-			{
-				if (!preferred.Contains(window) && IsOnDesktop(virtualDesktopManager, window, targetDesktopId))
-				{
-					return window;
-				}
-			}
-		}
-
-		foreach (IntPtr window in windows)
-		{
-			if (IsOnDesktop(virtualDesktopManager, window, targetDesktopId))
-			{
-				return window;
-			}
-		}
-
-		return IntPtr.Zero;
-	}
-
-	private static bool IsProcessRunning(string processName)
-	{
-		foreach (Process process in Process.GetProcessesByName(processName))
-		{
-			using (process)
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
 	private static List<IntPtr> GetFirefoxWindows(string processName)
 	{
 		HashSet<uint> pids = [];
@@ -476,6 +414,42 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 		}, IntPtr.Zero);
 
 		return windows;
+	}
+
+	private static bool IsProcessRunning(string processName)
+	{
+		foreach (Process process in Process.GetProcessesByName(processName))
+		{
+			using (process)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool IsProcessStarting(string processName, int withinMs)
+	{
+		foreach (Process process in Process.GetProcessesByName(processName))
+		{
+			using (process)
+			{
+				try
+				{
+					if ((DateTime.Now - process.StartTime).TotalMilliseconds < withinMs)
+					{
+						return true;
+					}
+				}
+				catch (Exception)
+				{
+					// StartTime can be unavailable; treat it as a normal running process.
+				}
+			}
+		}
+
+		return false;
 	}
 
 	private static string GetWindowTitle(IntPtr window)
@@ -589,21 +563,21 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 					IntPtr foreground = GetForegroundWindow();
 					if (HasWindowClass(foreground, FirefoxWindowClass))
 					{
-						// Log.Info($"FirefoxBookmark: {source}: Firefox already foreground after attempt {attempt}: {DescribeWindow(foreground)}", typeof(Main));
+						DebugLog($"{source}: Firefox already foreground after attempt {attempt}: {DescribeWindow(foreground)}");
 						return;
 					}
 
 					bool activated = BringToForeground(target);
-					// Log.Info($"FirefoxBookmark: {source}: focus attempt {attempt} activated={activated} foreground={DescribeWindow(GetForegroundWindow())}", typeof(Main));
+					DebugLog($"{source}: focus attempt {attempt} activated={activated} foreground={DescribeWindow(GetForegroundWindow())}");
 					if (activated)
 					{
 						FlushActivation(target);
 						return;
 					}
 				}
-				catch (Exception)
+				catch (Exception ex)
 				{
-					// Log.Exception($"FirefoxBookmark: {source}: focus attempt {attempt} failed", ex, typeof(Main));
+					DebugLog($"{source}: focus attempt {attempt} failed: {ex}");
 				}
 			}
 		});
@@ -613,9 +587,7 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 		string? processName,
 		List<IntPtr> existingWindows,
 		Guid? targetDesktopId,
-		string source,
-		int timeoutMs = 5000,
-		bool waitForStartup = false)
+		string source)
 	{
 		if (processName is null)
 		{
@@ -629,49 +601,24 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 			try
 			{
 				IVirtualDesktopManager? virtualDesktopManager = CreateVirtualDesktopManager();
-				string? settleSignature = null;
-				long settleSince = 0;
-				long firstWindowAt = 0;
-
-				while (Environment.TickCount64 - started < timeoutMs)
+				for (int attempt = 1; attempt <= 20; attempt++)
 				{
 					await Task.Delay(100).ConfigureAwait(false);
 
 					List<IntPtr> windows = GetFirefoxWindows(processName);
-					List<IntPtr> candidates = windows.FindAll(window => !before.Contains(window));
-					if (candidates.Count == 0)
+					IntPtr newWindow = IntPtr.Zero;
+					foreach (IntPtr window in windows)
 					{
-						continue;
+						if (!before.Contains(window))
+						{
+							newWindow = window;
+							break;
+						}
 					}
 
-					if (waitForStartup)
-					{
-						if (firstWindowAt == 0)
-						{
-							firstWindowAt = Environment.TickCount64;
-						}
-
-						string signature = GetWindowsSignature(windows);
-						if (!string.Equals(signature, settleSignature, StringComparison.Ordinal))
-						{
-							settleSignature = signature;
-							settleSince = Environment.TickCount64;
-						}
-
-						bool stable = Environment.TickCount64 - settleSince >= 500;
-						bool waitedLongEnough = Environment.TickCount64 - firstWindowAt >= 2500;
-						if (!stable && !waitedLongEnough)
-						{
-							continue;
-						}
-
-						DebugLog($"{source}: startup settled windows={windows.Count} elapsedMs={Environment.TickCount64 - started}");
-					}
-
-					IntPtr newWindow = FindWindowOnTargetDesktop(virtualDesktopManager, candidates, targetDesktopId, preferred: null);
 					if (newWindow == IntPtr.Zero)
 					{
-						newWindow = candidates[0];
+						continue;
 					}
 
 					bool moved = EnsureWindowOnDesktop(virtualDesktopManager, newWindow, targetDesktopId);
@@ -682,11 +629,11 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 						FlushActivation(newWindow);
 					}
 
-					DebugLog($"{source}: new window={DescribeWindow(newWindow)} moved={moved} candidates={candidates.Count} elapsedMs={Environment.TickCount64 - started}");
+					DebugLog($"{source}: new window={DescribeWindow(newWindow)} moved={moved} attempt={attempt} elapsedMs={Environment.TickCount64 - started} foreground={DescribeWindow(GetForegroundWindow())}");
 					return;
 				}
 
-				DebugLog($"{source}: no new Firefox window detected within {timeoutMs}ms elapsedMs={Environment.TickCount64 - started}");
+				DebugLog($"{source}: no new Firefox window detected within 2000ms elapsedMs={Environment.TickCount64 - started}");
 			}
 			catch (Exception ex)
 			{
@@ -695,9 +642,136 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 		});
 	}
 
-	private static string GetWindowsSignature(List<IntPtr> windows)
+	private static bool WindowTitleMatchesBookmark(IntPtr window, Bookmark bookmark)
 	{
-		return string.Join(",", windows.Select(window => window.ToInt64()).OrderBy(id => id));
+		string title = GetWindowTitle(window);
+		if (string.IsNullOrWhiteSpace(title))
+		{
+			return false;
+		}
+
+		string bookmarkTitle = bookmark.Title.Trim();
+		if (bookmarkTitle.Length > 0
+			&& title.Contains(bookmarkTitle, StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+
+		return Uri.TryCreate(bookmark.Url, UriKind.Absolute, out Uri? uri)
+			&& !string.IsNullOrWhiteSpace(uri.Host)
+			&& title.Contains(uri.Host, StringComparison.OrdinalIgnoreCase);
+	}
+
+	private static void FocusWindowOnDesktop(
+		IVirtualDesktopManager? virtualDesktopManager,
+		IntPtr window,
+		Guid? targetDesktopId,
+		string source)
+	{
+		bool moved = EnsureWindowOnDesktop(virtualDesktopManager, window, targetDesktopId);
+
+		if (GetForegroundWindow() != window)
+		{
+			_ = BringToForeground(window);
+			FlushActivation(window);
+		}
+
+		DebugLog($"{source}: window={DescribeWindow(window)} moved={moved} foreground={DescribeWindow(GetForegroundWindow())}");
+	}
+
+	private static void ScheduleNewWindowOpenFocus(
+		string? processName,
+		List<IntPtr> existingWindows,
+		Guid? targetDesktopId,
+		Bookmark bookmark,
+		int timeoutMs,
+		string source)
+	{
+		if (processName is null)
+		{
+			return;
+		}
+
+		var before = new HashSet<IntPtr>(existingWindows);
+		_ = Task.Run(async () =>
+		{
+			long started = Environment.TickCount64;
+			try
+			{
+				IVirtualDesktopManager? virtualDesktopManager = CreateVirtualDesktopManager();
+				List<IntPtr> candidates = [];
+				long firstSeen = 0;
+				long lastSeen = 0;
+				const int titleWaitMs = 2500;
+				const int maxTitleWaitMs = 5000;
+				const int settleMs = 1200;
+
+				while (Environment.TickCount64 - started < timeoutMs)
+				{
+					await Task.Delay(100).ConfigureAwait(false);
+
+					List<IntPtr> windows = GetFirefoxWindows(processName);
+					bool appeared = false;
+					foreach (IntPtr window in windows)
+					{
+						if (before.Contains(window) || candidates.Contains(window))
+						{
+							continue;
+						}
+
+						candidates.Add(window);
+						appeared = true;
+						DebugLog($"{source}: candidate window={DescribeWindow(window)}");
+					}
+
+					if (candidates.Count == 0)
+					{
+						continue;
+					}
+
+					long now = Environment.TickCount64;
+					if (firstSeen == 0)
+					{
+						firstSeen = now;
+					}
+
+					if (appeared)
+					{
+						lastSeen = now;
+					}
+
+					IntPtr matched = candidates.FindLast(window => WindowTitleMatchesBookmark(window, bookmark));
+					if (matched != IntPtr.Zero)
+					{
+						DebugLog($"{source}: matched window={DescribeWindow(matched)} candidates={candidates.Count} elapsedMs={now - started}");
+						FocusWindowOnDesktop(virtualDesktopManager, matched, targetDesktopId, source);
+						return;
+					}
+
+					bool titleWaitExpired = now - firstSeen >= maxTitleWaitMs;
+					bool settledWithoutMatch = now - lastSeen >= settleMs && now - firstSeen >= titleWaitMs;
+					if (titleWaitExpired || settledWithoutMatch)
+					{
+						DebugLog($"{source}: no title match after {now - started}ms windows={string.Join("; ", candidates.Select(DescribeWindow))}");
+						break;
+					}
+				}
+
+				IntPtr fallback = candidates.Count > 0 ? candidates[^1] : IntPtr.Zero;
+				if (fallback == IntPtr.Zero)
+				{
+					DebugLog($"{source}: no new Firefox window detected within {timeoutMs}ms elapsedMs={Environment.TickCount64 - started}");
+					return;
+				}
+
+				DebugLog($"{source}: using newest candidate fallback candidates={candidates.Count} elapsedMs={Environment.TickCount64 - started}");
+				FocusWindowOnDesktop(virtualDesktopManager, fallback, targetDesktopId, source);
+			}
+			catch (Exception ex)
+			{
+				DebugLog($"{source}: new window open focus failed: {ex}");
+			}
+		});
 	}
 
 	private bool OpenWithFocus(Bookmark bookmark, OpenMode mode)
@@ -706,27 +780,29 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 		_ = AllowSetForegroundWindow(ASFW_ANY);
 
 		IVirtualDesktopManager? virtualDesktopManager = CreateVirtualDesktopManager();
-		Guid? targetDesktopId = GetWindowDesktopId(virtualDesktopManager, GetForegroundWindow());
+		IntPtr foregroundWindow = GetForegroundWindow();
+		Guid? currentDesktopId = GetWindowDesktopId(virtualDesktopManager, foregroundWindow);
 
 		string? processName = ResolveProcessName(_browserName);
-		if (processName is null)
-		{
-			return mode switch
-			{
-				OpenMode.NewWindow => bookmark.OpenNewWindow(_browserName!),
-				OpenMode.PrivateWindow => bookmark.OpenPrivate(_browserName!),
-				_ => bookmark.Open(_browserName!),
-			};
-		}
-
-		List<IntPtr> windows = GetFirefoxWindows(processName);
+		List<IntPtr> windows = processName is null ? new List<IntPtr>() : GetFirefoxWindows(processName);
 		int windowCount = windows.Count;
-		bool firefoxRunning = windowCount > 0 || IsProcessRunning(processName);
-		IntPtr anchor = windowCount > 0
-			? FindWindowOnTargetDesktop(virtualDesktopManager, windows, targetDesktopId, preferred: null)
-			: IntPtr.Zero;
+		IntPtr anchor = IntPtr.Zero;
 
-		DebugLog($"open: mode={mode} windows={windowCount} running={firefoxRunning} targetDesktop={targetDesktopId} anchor={DescribeWindow(anchor)}");
+		DebugLog($"open: mode={mode} process={processName} windows={windowCount} foreground={DescribeWindow(foregroundWindow)} foregroundDesktop={currentDesktopId}");
+
+		if (processName is not null && windowCount > 0)
+		{
+			foreach (IntPtr window in windows)
+			{
+				bool onCurrent = IsOnCurrentDesktop(virtualDesktopManager, window);
+				DebugLog($"candidate: {DescribeWindow(window)} onCurrent={onCurrent} desktop={GetWindowDesktopId(virtualDesktopManager, window)}");
+				if (onCurrent)
+				{
+					anchor = window;
+					break;
+				}
+			}
+		}
 
 		if (anchor != IntPtr.Zero)
 		{
@@ -752,38 +828,50 @@ public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloa
 				}
 				else
 				{
-					ScheduleNewWindowFocus(processName, windows, targetDesktopId, "new-window");
+					ScheduleNewWindowFocus(processName, windows, currentDesktopId, "new-window");
 				}
 			}
 
 			return opened;
 		}
 
-		// No window is available on the target desktop. Send the bookmark to a new
-		// window immediately instead of creating a blank window and waiting for it to
-		// settle. The window is moved/focused as soon as it appears.
-		bool coldStart = windowCount == 0;
-		string source = coldStart ? "cold-start" : "other-desktop";
-		DebugLog($"{source}: opening new {mode} window directly");
-
-		bool newWindowOpened = mode switch
+		if (windowCount > 0)
 		{
-			OpenMode.PrivateWindow => bookmark.OpenPrivate(_browserName!),
-			_ => bookmark.OpenNewWindow(_browserName!),
-		};
+			DebugLog($"fallback-new-window: mode={mode} opening on current desktop {currentDesktopId}");
+			bool opened = mode == OpenMode.PrivateWindow
+				? bookmark.OpenPrivate(_browserName!)
+				: bookmark.OpenNewWindow(_browserName!);
 
-		if (newWindowOpened)
-		{
-			ScheduleNewWindowFocus(
-				processName,
-				windows,
-				targetDesktopId,
-				source,
-				timeoutMs: coldStart ? 8000 : 5000,
-				waitForStartup: coldStart);
+			if (opened)
+			{
+				ScheduleNewWindowOpenFocus(processName, windows, currentDesktopId, bookmark, timeoutMs: 5000, "fallback-new-window");
+			}
+
+			return opened;
 		}
 
-		return newWindowOpened;
+		// No Firefox window exists yet. Send the bookmark to a new window and find
+		// that window by its title so session restore cannot keep it on another desktop.
+		bool firefoxRunning = processName is not null && IsProcessRunning(processName);
+		bool firefoxStarting = firefoxRunning && IsProcessStarting(processName!, withinMs: 30000);
+		int timeoutMs = firefoxRunning && !firefoxStarting ? 5000 : 8000;
+		DebugLog($"cold-start: mode={mode} running={firefoxRunning} starting={firefoxStarting} timeoutMs={timeoutMs} opening on current desktop {currentDesktopId}");
+		bool coldStarted = mode == OpenMode.PrivateWindow
+			? bookmark.OpenPrivate(_browserName!)
+			: bookmark.OpenNewWindow(_browserName!);
+
+		if (coldStarted)
+		{
+			ScheduleNewWindowOpenFocus(
+				processName,
+				windows,
+				currentDesktopId,
+				bookmark,
+				timeoutMs,
+				"cold-start");
+		}
+
+		return coldStarted;
 	}
 
 	public void Init(PluginInitContext context)

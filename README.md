@@ -62,6 +62,10 @@ ptr add FirefoxBookmark 8LWXpg/PowerToysRun-FirefoxBookmark
 1. Run `debug.ps1` (change `$ptPath` if you have PowerToys installed in a different location).
 1. Attach to the `PowerToys.PowerLauncher` process in Visual Studio.
 
+Diagnostic logging is enabled by default and written to
+`%TEMP%\FirefoxBookmark-debug.log`. Set `FIREFOXBOOKMARK_DEBUG=0` to disable it.
+The log is rotated at 1 MB.
+
 ## Contributing
 
 ### Localization
