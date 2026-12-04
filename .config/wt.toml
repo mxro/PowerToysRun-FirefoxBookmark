@@ -1,0 +1,8 @@
+# Worktrunk project hooks (https://worktrunk.dev/hook/).
+#
+# Copy gitignored env files and opencode's local plugin deps into new
+# worktrees (see .worktreeinclude). --require-include keeps this limited to
+# the listed paths so tracked files are never touched.
+
+[[pre-start]]
+copy-ignored = "wt step copy-ignored --require-include"

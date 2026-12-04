@@ -1,0 +1,8 @@
+# Ignored env files and opencode deps to copy into new worktrees (see .config/wt.toml).
+.env
+.env.*
+*.env
+# opencode's local plugin deps. Without these, opencode runs an in-process
+# npm install in each worktree and bootstrap can hang waiting for it.
+.opencode/package.json
+.opencode/node_modules/
